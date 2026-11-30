@@ -2,7 +2,6 @@
 -- Safe to re-run: every statement is idempotent.
 
 CREATE EXTENSION IF NOT EXISTS vector;
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS users (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -151,3 +150,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
     ip         text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- ---------- v2: candidate self-serve link (AI-led, chat style) ----------
+CREATE TABLE IF NOT EXISTS interview_links (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    interview_id uuid NOT NULL UNIQUE REFERENCES interviews(id) ON DELETE CASCADE,
+    token_hash   text NOT NULL UNIQUE,      -- sha256 of the token; the token itself is never stored
+    created_by   uuid REFERENCES users(id),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    expires_at   timestamptz NOT NULL,      -- must be started before this
+    opened_at    timestamptz,
+    started_at   timestamptz,
+    completed_at timestamptz,
+    revoked_at   timestamptz
+);
+
+-- A follow-up question is waiting for the candidate's reply.
+ALTER TABLE answers ADD COLUMN IF NOT EXISTS follow_up_pending boolean NOT NULL DEFAULT false;

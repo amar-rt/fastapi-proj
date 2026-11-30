@@ -60,8 +60,14 @@ def get_interview(interview_id: str, user=Depends(current_user), conn=Depends(ge
         "WHERE d.interview_id = %s ORDER BY d.decided_at DESC",
         (interview_id,),
     )
+    link = fetch_one(conn, "SELECT created_at, expires_at, opened_at, started_at, completed_at, revoked_at "
+                           "FROM interview_links WHERE interview_id = %s", (interview_id,))
+    flags = fetch_all(conn, "SELECT type, detail, created_at FROM integrity_flags WHERE interview_id = %s "
+                            "ORDER BY created_at", (interview_id,))
     audit(conn, user["id"], "view", "interview", interview_id)
     return {
+        "link": link,
+        "integrity_flags": flags,
         "interview": iv,
         "candidate": {k: cand[k] for k in ("id", "name", "email", "phone", "cv_filename", "cv_text")},
         "jd": jd | {"embedding": None},

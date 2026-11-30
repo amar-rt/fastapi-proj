@@ -22,16 +22,33 @@ _schema_ready = False  # checked once per warm serverless instance
 
 
 def ensure_schema(conn: psycopg.Connection) -> None:
-    """Create the tables on first use if they don't exist. schema.sql is idempotent."""
+    """Create or upgrade the tables on first use. schema.sql is idempotent."""
     global _schema_ready
     if _schema_ready:
         return
-    row = conn.execute("SELECT to_regclass('public.users') IS NOT NULL AS ready").fetchone()
-    ready = row["ready"] if isinstance(row, dict) else row[0]
-    if not ready:
-        logging.getLogger("l1").warning("Tables missing; applying schema.sql")
-        conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+    if not _schema_current(conn):
+        logging.getLogger("l1").warning("Schema missing or outdated; applying schema.sql")
+        try:
+            conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+        except psycopg.Error:
+            # Another instance may be applying it at the same moment; fine if it is now current.
+            if not _schema_current(conn):
+                raise
     _schema_ready = True
+
+
+# Update this check whenever schema.sql gains a new table or column, so existing databases upgrade.
+_SCHEMA_SENTINEL = """
+SELECT to_regclass('public.interview_links') IS NOT NULL
+   AND EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'answers'
+                 AND column_name = 'follow_up_pending') AS ready
+"""
+
+
+def _schema_current(conn: psycopg.Connection) -> bool:
+    row = conn.execute(_SCHEMA_SENTINEL).fetchone()
+    return bool(row["ready"] if isinstance(row, dict) else row[0])
 
 
 @contextmanager

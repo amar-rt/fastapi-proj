@@ -8,4 +8,5 @@ export default defineConfig({
     // Local dev: run the API with `uvicorn --app-dir api _app.main:app --port 8000`
     proxy: { "/api": "http://localhost:8000" },
   },
+  preview: { proxy: { "/api": "http://localhost:8000" } },
 });

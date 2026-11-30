@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer } from "recharts";
 import { api, type User } from "../api";
 import { useAuth } from "../auth";
+import { CandidateLinkPanel, IntegrityFlags } from "../components/CandidateLink";
 import { Badge, ErrorBox, ScorePill, Section, Spinner } from "../components/ui";
 
 export type Question = {
@@ -47,9 +48,9 @@ export default function InterviewDetail() {
           <div className="text-sm text-slate-600">{jd.title} · {candidate.email} · <Badge value={iv.status} /></div>
         </div>
         <div className="flex gap-2 items-center">
-          {["prepared", "in_progress"].includes(iv.status) && questions.length > 0 && (
+          {questions.length > 0 && (iv.status === "prepared" || (iv.status === "in_progress" && iv.mode !== "ai_led")) && (
             <Link to={`/interviews/${id}/run`} className="btn-primary">
-              {iv.status === "in_progress" ? "Resume interview" : "Start interview"}
+              {iv.status === "in_progress" ? "Resume interview" : "Start assisted interview"}
             </Link>
           )}
         </div>
@@ -57,6 +58,13 @@ export default function InterviewDetail() {
       <ErrorBox error={error} />
 
       {user?.role === "super_user" && <AssignBox interviewId={iv.id} current={interviewer?.id} onDone={load} />}
+
+      {questions.length > 0 && (data.link || iv.status === "prepared") && (
+        <CandidateLinkPanel interviewId={iv.id} status={iv.status} link={data.link} questions={questions}
+          defaultDuration={iv.duration_min ?? 45} onChange={load} onError={setError} />
+      )}
+
+      {data.integrity_flags?.length > 0 && <IntegrityFlags flags={data.integrity_flags} />}
 
       {/* ---------- 1. Pre-interview ---------- */}
       <Section title="Pre-interview brief" actions={
