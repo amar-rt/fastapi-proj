@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useParams } from "react-router-dom";
+import {
+  LevelBars, MAX_RECORDING_SEC, MicHelp, MicTest, useMicPermission, useRecorder, type MicProblem,
+} from "../components/VoiceInput";
 
 /* Public page for the candidate. No account: the link token is the credential.
    One question at a time, read aloud by the browser; answers are typed. Scores are never shown. */
@@ -31,6 +34,30 @@ async function call<T = State>(token: string, path = "", body?: unknown): Promis
   try { json = await res.json(); } catch { /* empty body */ }
   if (!res.ok) throw new CallError(res.status, json?.detail ?? "Something went wrong. Please try again.");
   return json as T;
+}
+
+type AnswerMode = "voice" | "text";
+const MODE_KEY = "l1_answer_mode";
+
+function useAnswerMode() {
+  const [mode, setModeState] = useState<AnswerMode>(() => {
+    try { return localStorage.getItem(MODE_KEY) === "text" ? "text" : "voice"; } catch { return "voice"; }
+  });
+  const setMode = useCallback((m: AnswerMode) => {
+    setModeState(m);
+    try { localStorage.setItem(MODE_KEY, m); } catch { /* per-device convenience only */ }
+  }, []);
+  return [mode, setMode] as const;
+}
+
+async function transcribe(token: string, blob: Blob, ext: string): Promise<string> {
+  const fd = new FormData();
+  fd.append("audio", blob, `answer.${ext}`);
+  const res = await fetch(`/api/c/${encodeURIComponent(token)}/transcribe`, { method: "POST", body: fd });
+  let json: any = null;
+  try { json = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) throw new CallError(res.status, json?.detail ?? "We couldn't convert that recording to text. Please try again.");
+  return (json?.text ?? "").trim();
 }
 
 const fmt = (sec: number) => {
@@ -74,6 +101,7 @@ export default function CandidateChat() {
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const speech = useSpeech();
+  const [mode, setMode] = useAnswerMode();
 
   const apply = useCallback((s: State) => { setState(s); setError(null); }, []);
   const refresh = useCallback(() => call(token).then(apply).catch((e: CallError) => {
@@ -88,8 +116,10 @@ export default function CandidateChat() {
       body="It may have expired or already been used. If you think this is a mistake, contact the person who sent you the link." />;
   }
   if (state.phase === "completed") return <Closing />;
-  if (state.phase === "ready") return <Welcome token={token} state={state} speech={speech} onStarted={apply} />;
-  return <Chat token={token} state={state} speech={speech} onState={apply} refresh={refresh} />;
+  if (state.phase === "ready") {
+    return <Welcome token={token} state={state} speech={speech} mode={mode} setMode={setMode} onStarted={apply} />;
+  }
+  return <Chat token={token} state={state} speech={speech} mode={mode} setMode={setMode} onState={apply} refresh={refresh} />;
 }
 
 // ---------- layout pieces ----------
@@ -134,10 +164,19 @@ function Closing() {
 }
 
 // ---------- before the interview ----------
-function Welcome({ token, state, speech, onStarted }: {
-  token: string; state: State; speech: ReturnType<typeof useSpeech>; onStarted: (s: State) => void;
+function Welcome({ token, state, speech, mode, setMode, onStarted }: {
+  token: string; state: State; speech: ReturnType<typeof useSpeech>;
+  mode: AnswerMode; setMode: (m: AnswerMode) => void; onStarted: (s: State) => void;
 }) {
   const [consent, setConsent] = useState(false);
+  const [micOk, setMicOk] = useState(false);
+  const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
+  const [testKey, setTestKey] = useState(0);
+  const permission = useMicPermission();
+  const onMic = useCallback((ok: boolean, problem?: MicProblem) => {
+    setMicOk(ok);
+    setMicProblem(ok ? null : problem ?? "unsupported");
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -160,11 +199,48 @@ function Welcome({ token, state, speech, onStarted }: {
         <ul className="card space-y-3 text-sm text-slate-700">
           <li><b>About {state.duration_min} minutes</b>, {state.total_questions} questions. A timer shows the time left.</li>
           <li><b>One question at a time.</b> You can't go back to an earlier question, so take your time with each answer.</li>
-          <li><b>Type your answers.</b> Write as you would explain it to a colleague; short, specific examples help.</li>
+          <li><b>Speak or type your answers.</b> Explain as you would to a colleague; short, specific examples help.
+            Spoken answers are turned into text so you can check them before sending.</li>
           <li><b>Questions are read aloud</b> if your device supports it. You can turn this off, change the pace, or replay a question.</li>
           <li>The system may ask <b>one follow-up</b> when an answer needs more detail.</li>
           <li>Leaving this tab and pasting text are <b>noted for the interviewer</b>. They are reviewed by a person and never reject you automatically.</li>
         </ul>
+
+        <div className="card space-y-3">
+          <p className="font-medium text-slate-900">How would you like to answer?</p>
+          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Answer mode">
+            {([
+              ["voice", "Speak my answers", "Recommended. Tap the microphone, talk, then check the text."],
+              ["text", "Type my answers", "Use the keyboard for every answer."],
+            ] as const).map(([value, title, sub]) => (
+              <button key={value} type="button" role="radio" aria-checked={mode === value} onClick={() => setMode(value)}
+                className={`rounded-xl border p-3 text-left transition ${mode === value
+                  ? "border-accent bg-indigo-50/70 ring-2 ring-accent/20" : "border-slate-200 hover:border-slate-300"}`}>
+                <span className="block font-medium text-slate-900">{title}</span>
+                <span className="block text-sm text-slate-600">{sub}</span>
+              </button>
+            ))}
+          </div>
+          {mode === "voice" && (
+            <div className="space-y-3 border-t border-slate-100 pt-3">
+              {micProblem ? (
+                <MicHelp problem={micProblem} onRetry={() => { setMicProblem(null); setTestKey((k) => k + 1); }}
+                  onType={() => { setMicProblem(null); setMode("text"); }} />
+              ) : (
+                <>
+                  <p className="text-sm text-slate-600">
+                    {permission === "granted" ? "Microphone access is allowed. " : "Your browser will ask to use the microphone; choose Allow. "}
+                    Check it works before you start:
+                  </p>
+                  <MicTest key={testKey} onResult={onMic} />
+                </>
+              )}
+            </div>
+          )}
+          {mode === "voice" && !micOk && !micProblem && (
+            <p className="text-xs text-slate-500">You can switch between speaking and typing at any time during the interview.</p>
+          )}
+        </div>
 
         {speech.supported && (
           <div className="card flex flex-wrap items-center gap-3 text-sm">
@@ -205,9 +281,22 @@ function PaceSelect({ speech }: { speech: ReturnType<typeof useSpeech> }) {
 }
 
 // ---------- the interview ----------
-function Chat({ token, state, speech, onState, refresh }: {
-  token: string; state: State; speech: ReturnType<typeof useSpeech>; onState: (s: State) => void; refresh: () => void;
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5" aria-hidden>
+      <path d="M10 2a3 3 0 0 0-3 3v5a3 3 0 1 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M5.5 9.5a.75.75 0 0 0-1.5 0 6 6 0 0 0 5.25 5.95V17.5H7.5a.75.75 0 0 0 0 1.5h5a.75.75 0 0 0 0-1.5h-1.75v-2.05A6 6 0 0 0 16 9.5a.75.75 0 0 0-1.5 0 4.5 4.5 0 0 1-9 0Z" />
+    </svg>
+  );
+}
+
+function Chat({ token, state, speech, mode, setMode, onState, refresh }: {
+  token: string; state: State; speech: ReturnType<typeof useSpeech>;
+  mode: AnswerMode; setMode: (m: AnswerMode) => void; onState: (s: State) => void; refresh: () => void;
 }) {
+  const recorder = useRecorder();
+  const [transcribing, setTranscribing] = useState(false);
+  const [micProblem, setMicProblem] = useState<MicProblem | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -249,10 +338,47 @@ function Chat({ token, state, speech, onState, refresh }: {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [flag]);
 
+  // ---- spoken answers: record, then Whisper turns it into text the candidate can check and edit
+  async function startVoice() {
+    setNote(null);
+    setMicProblem(null);
+    speech.stop();
+    try { await recorder.start(); } catch (problem) { setMicProblem(problem as MicProblem); }
+  }
+
+  async function finishVoice() {
+    const audio = await recorder.stop();
+    if (!audio) return;
+    setTranscribing(true);
+    try {
+      const text = await transcribe(token, audio.blob, audio.ext);
+      if (!text) {
+        setNote("We couldn't hear anything in that recording. Check your microphone and try again.");
+      } else {
+        setDraft((d) => (d.trim() ? `${d.trim()} ${text}` : text));
+        setNote("Check the text, fix anything that was misheard, then press Send.");
+        inputRef.current?.focus();
+      }
+    } catch (err: any) {
+      if (err.status === 409) refresh();
+      setNote(err.message);
+    } finally {
+      setTranscribing(false);
+    }
+  }
+
+  // Stop at the length limit through the normal path, so the recording is kept.
+  useEffect(() => {
+    if (recorder.recording && recorder.seconds >= MAX_RECORDING_SEC) finishVoice();
+  }, [recorder.seconds]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A new question (or the interview ending) discards an unfinished recording.
+  useEffect(() => { recorder.cancel(); setMicProblem(null); }, [curKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function send(e?: FormEvent) {
     e?.preventDefault();
     const text = draft.trim();
-    if (!cur || !text || sending) return;
+    if (!cur || !text || sending || recorder.recording || transcribing) return;
     speech.stop();
     setSending(text);
     setDraft("");
@@ -358,17 +484,57 @@ function Chat({ token, state, speech, onState, refresh }: {
       <footer className="shrink-0 border-t border-slate-200/80 bg-white">
         <form onSubmit={send} className="mx-auto max-w-3xl space-y-2 px-4 py-3">
           {note && <p className="text-sm text-amber-700">{note}</p>}
+
+          {mode === "voice" && cur && (
+            micProblem ? (
+              <MicHelp problem={micProblem} onRetry={startVoice} onType={() => { setMicProblem(null); setMode("text"); }} />
+            ) : recorder.recording ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3">
+                <span className="h-3 w-3 animate-pulse rounded-full bg-rose-600" aria-hidden />
+                <span className="font-mono text-sm tabular-nums text-rose-700" aria-label="Recording time">{fmt(recorder.seconds)}</span>
+                <LevelBars level={recorder.level} active />
+                <span className="min-w-0 flex-1 basis-40 text-sm text-slate-700 line-clamp-2">
+                  {recorder.caption || "Listening… speak your answer."}
+                </span>
+                <div className="flex gap-2">
+                  <button type="button" className="btn-secondary" onClick={recorder.cancel}>Cancel</button>
+                  <button type="button" className="btn-primary" onClick={finishVoice}>Done</button>
+                </div>
+              </div>
+            ) : transcribing ? (
+              <div className="flex items-center gap-3 rounded-xl bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-200 border-t-accent" aria-hidden />
+                Converting your answer to text…
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className="btn-primary px-5 py-3 text-base" onClick={startVoice} disabled={!!sending}>
+                  <MicIcon /> {draft.trim() ? "Add more by voice" : "Speak your answer"}
+                </button>
+                <span className="text-xs text-slate-500">Tap, speak, then tap Done. Up to 5 minutes.</span>
+              </div>
+            )
+          )}
+
           <div className="flex items-end gap-2">
             <label htmlFor="answer" className="sr-only">Your answer</label>
             <textarea id="answer" ref={inputRef} rows={3} maxLength={MAX_CHARS} value={draft}
-              disabled={!cur || !!sending} placeholder={cur ? "Type your answer…" : ""}
+              disabled={!cur || !!sending}
+              placeholder={!cur ? "" : mode === "voice" ? "Your spoken answer appears here. You can edit it before sending." : "Type your answer…"}
               onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
               onPaste={(e) => flag("paste", `${e.clipboardData.getData("text").length} chars`)}
               className="input min-h-20 resize-y" />
-            <button className="btn-primary h-11 shrink-0" disabled={!cur || !draft.trim() || !!sending}>Send</button>
+            <button className="btn-primary h-11 shrink-0"
+              disabled={!cur || !draft.trim() || !!sending || recorder.recording || transcribing}>Send</button>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-            <span>Enter to send · Shift+Enter for a new line · {draft.length}/{MAX_CHARS}</span>
+            <span className="flex flex-wrap items-center gap-x-3">
+              <span>Enter to send · Shift+Enter for a new line · {draft.length}/{MAX_CHARS}</span>
+              <button type="button" className="font-medium text-accent hover:underline" disabled={recorder.recording || transcribing}
+                onClick={() => { setMicProblem(null); setMode(mode === "voice" ? "text" : "voice"); }}>
+                {mode === "voice" ? "Type instead" : "Answer by voice instead"}
+              </button>
+            </span>
             {speech.supported && (
               <span className="flex items-center gap-3">
                 <label className="flex items-center gap-1.5">

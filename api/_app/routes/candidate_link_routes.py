@@ -10,11 +10,12 @@ import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import llm, prompts
 from ..auth import client_ip, current_user, load_interview_for
+from ..config import MAX_UPLOAD_BYTES
 from ..db import audit, fetch_all, fetch_one, get_conn
 from ..rubric import SECTION_SPLIT
 from .interview_routes import _evaluate
@@ -304,6 +305,47 @@ def candidate_answer(token: str, body: AnswerIn, conn=Depends(get_conn)):
              follow_up, ask_follow_up),
         )
     return _state(conn, token)
+
+
+def _transcription_limit(question_count: int) -> int:
+    # Generous for re-recording, but caps what a leaked link can spend on the speech-to-text quota.
+    return question_count * 4 + 10
+
+
+@router.post("/api/c/{token}/transcribe")
+async def candidate_transcribe(token: str, audio: UploadFile = File(...), conn=Depends(get_conn)):
+    """Speech to text for a spoken answer. Returns text only; the candidate reviews it and sends it
+    through /answer, so the stored answer is exactly what the candidate confirmed."""
+    link, iv = _load(conn, token)
+    if _phase(link, iv) != "in_progress":
+        raise HTTPException(409, "This interview is no longer active")
+    qs = _questions(conn, iv["id"])
+    cur = _current(qs, iv)
+    if cur is None:
+        raise HTTPException(409, "There is no question waiting for an answer")
+    used = fetch_one(
+        conn,
+        "SELECT count(*) AS n FROM audit_log WHERE action = 'candidate_transcribe' AND entity = 'interview' AND entity_id = %s",
+        (str(iv["id"]),),
+    )["n"]
+    if used >= _transcription_limit(len(qs)):
+        raise HTTPException(429, "The voice limit for this interview has been reached. Please type your answers.")
+
+    data = await audio.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "That recording is too long. Please keep each answer under about 5 minutes.")
+    if len(data) < 1000:
+        raise HTTPException(400, "The recording was empty. Check your microphone and try again.")
+
+    question_text = cur["follow_up"] if cur["is_follow_up"] else cur["text"]
+    hint = f"Job interview answer about {cur.get('skill') or 'software engineering'}. Question: {question_text[:200]}"
+    try:
+        stt = llm.transcribe(audio.filename or "answer.webm", data, hint)
+    except Exception as e:
+        log.warning("Candidate transcription failed: %s", e)
+        raise HTTPException(502, "We couldn't convert that recording to text. Please try again, or type your answer.")
+    audit(conn, None, "candidate_transcribe", "interview", iv["id"])
+    return {"text": stt["text"], "duration": stt.get("duration")}
 
 
 @router.post("/api/c/{token}/finish")
