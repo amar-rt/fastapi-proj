@@ -8,14 +8,15 @@ from fastapi.responses import JSONResponse
 
 from .config import DATABASE_URL, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL_FAST, LLM_MODEL_MAIN, STT_MODEL
 from .db import ensure_schema
-from .routes import admin_routes, auth_routes, candidate_link_routes, candidate_routes, interview_routes
+from .routes import (admin_routes, auth_routes, candidate_link_routes, candidate_routes, interview_routes,
+                     stats_routes)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("l1")
 
 app = FastAPI(title="AI-Assisted L1 Interview API", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
-for r in (auth_routes, admin_routes, candidate_routes, interview_routes, candidate_link_routes):
+for r in (auth_routes, admin_routes, candidate_routes, interview_routes, candidate_link_routes, stats_routes):
     app.include_router(r.router)
 
 

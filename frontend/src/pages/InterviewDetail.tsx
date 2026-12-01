@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer } from "recharts";
 import { api, type User } from "../api";
 import { useAuth } from "../auth";
@@ -12,6 +12,9 @@ export type Question = {
   transcript?: string | null; score?: number | null; reasoning?: string | null; evidence?: string | null; ai_follow_up?: string | null;
 };
 
+const TAB_IDS = ["brief", "questions", "interview", "report", "cv"] as const;
+type TabId = (typeof TAB_IDS)[number];
+
 const SECTIONS = { intro: "1. Introduction and current role", technical: "2. Technical", wrapup: "3. Wrap-up" } as const;
 
 export default function InterviewDetail() {
@@ -21,6 +24,7 @@ export default function InterviewDetail() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [duration, setDuration] = useState(45);
+  const [params, setParams] = useSearchParams();
 
   const load = useCallback(() => {
     api(`/interviews/${id}`)
@@ -39,130 +43,231 @@ export default function InterviewDetail() {
   const { interview: iv, candidate, jd, analysis, questions, evaluation, decisions, interviewer } = data;
   const editable = ["new", "prepared"].includes(iv.status);
 
+  const isRunning = iv.status === "in_progress";
+  const isDone = ["completed", "decided"].includes(iv.status);
+  const answered = questions.filter((q: Question) => q.transcript).length;
+  // Once the interview has moved past a step, a step that was never done counts as skipped, not pending.
+  const stage = ({ new: 0, prepared: 1, in_progress: 2, completed: 3, decided: 4 } as Record<string, number>)[iv.status] ?? 0;
+  const briefState = analysis ? "done" : stage >= 1 || questions.length ? "skipped" : "current";
+  const steps: { id: TabId; label: string; state: "done" | "current" | "todo" | "skipped"; hint: string }[] = [
+    { id: "brief", label: "Brief", state: briefState,
+      hint: analysis ? `${analysis.match_percent}% match` : briefState === "skipped" ? "Skipped" : "Analyse CV vs JD" },
+    { id: "questions", label: "Questions", state: questions.length ? "done" : stage >= 2 ? "skipped" : briefState === "current" ? "todo" : "current",
+      hint: questions.length ? `${questions.length} questions` : stage >= 2 ? "Skipped" : "Generate the set" },
+    { id: "interview", label: "Interview", state: isDone ? "done" : questions.length ? "current" : "todo",
+      hint: isDone ? `${answered} answered` : isRunning ? `In progress · ${answered}/${questions.length}` : "Assisted or candidate link" },
+    { id: "report", label: "Report & decision", state: iv.status === "decided" ? "done" : isDone ? "current" : "todo",
+      hint: iv.status === "decided" ? (decisions[0]?.decision === "selected" ? "Selected" : "Rejected") : isDone ? "Decision needed" : "After the interview" },
+  ];
+  const defaultTab: TabId = steps.find((s) => s.state === "current")?.id ?? "report";
+  const tab: TabId = (TAB_IDS as readonly string[]).includes(params.get("tab") ?? "") ? (params.get("tab") as TabId) : defaultTab;
+  const go = (t: TabId) => setParams((p) => { p.set("tab", t); return p; }, { replace: true });
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="space-y-1">
           <Link to="/" className="text-sm text-accent">← Candidates</Link>
           <h1 className="text-2xl font-semibold text-slate-900">{candidate.name}</h1>
-          <div className="text-sm text-slate-600">{jd.title} · {candidate.email} · <Badge value={iv.status} /></div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600">
+            <span>{jd.title}</span><span aria-hidden>·</span><span>{candidate.email}</span><span aria-hidden>·</span><Badge value={iv.status} />
+          </div>
         </div>
-        <div className="flex gap-2 items-center">
-          {questions.length > 0 && (iv.status === "prepared" || (iv.status === "in_progress" && iv.mode !== "ai_led")) && (
-            <Link to={`/interviews/${id}/run`} className="btn-primary">
-              {iv.status === "in_progress" ? "Resume interview" : "Start assisted interview"}
-            </Link>
-          )}
-        </div>
+        {user?.role === "super_user" && <AssignBox interviewId={iv.id} current={interviewer?.id} onDone={load} />}
       </div>
       <ErrorBox error={error} />
 
-      {user?.role === "super_user" && <AssignBox interviewId={iv.id} current={interviewer?.id} onDone={load} />}
-
-      {questions.length > 0 && (data.link || iv.status === "prepared") && (
-        <CandidateLinkPanel interviewId={iv.id} status={iv.status} link={data.link} questions={questions}
-          defaultDuration={iv.duration_min ?? 45} onChange={load} onError={setError} />
-      )}
-
-      {data.integrity_flags?.length > 0 && <IntegrityFlags flags={data.integrity_flags} />}
-
-      {/* ---------- 1. Pre-interview ---------- */}
-      <Section title="Pre-interview brief" actions={
-        editable && (
-          <button className="btn-secondary" disabled={!!busy}
-            onClick={() => run("analyze", () => api(`/interviews/${id}/analyze`, { method: "POST" }))}>
-            {busy === "analyze" ? <Spinner label="Analysing CV vs JD…" /> : analysis ? "Re-run analysis" : "Run CV vs JD analysis"}
-          </button>
-        )
-      }>
-        {!analysis ? <p className="text-sm text-slate-500">Not analysed yet.</p> : (
-          <div className="grid lg:grid-cols-3 gap-5">
-            <div className="space-y-2">
-              <div className="text-4xl font-bold text-accent">{analysis.match_percent}%</div>
-              <div className="text-sm text-slate-500">overall JD match</div>
-              <p className="text-sm">{analysis.summary}</p>
-            </div>
-            <div className="lg:col-span-2 overflow-x-auto">
-              <table className="w-full">
-                <thead><tr><th>Skill</th><th>Status</th><th>Years</th><th>Note</th></tr></thead>
-                <tbody>
-                  {(analysis.skill_breakdown ?? []).map((s: any, i: number) => (
-                    <tr key={i}><td>{s.skill}</td><td><Badge value={s.status} /></td><td>{s.years ?? "—"}</td><td className="text-slate-600">{s.note}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div>
-              <h3 className="font-medium mb-1">Highlights</h3>
-              <ul className="list-disc pl-5 text-sm space-y-1">{(analysis.highlights ?? []).map((h: string, i: number) => <li key={i}>{h}</li>)}</ul>
-            </div>
-            <div className="lg:col-span-2">
-              <h3 className="font-medium mb-1 text-red-700">Red flags to probe</h3>
-              <ul className="list-disc pl-5 text-sm space-y-1">{(analysis.red_flags ?? []).map((h: string, i: number) => <li key={i}>{h}</li>)}</ul>
-            </div>
-          </div>
-        )}
-      </Section>
-
-      {/* ---------- Questions ---------- */}
-      <Section title={`Questions (${questions.length})`} actions={
-        editable && (
-          <div className="flex gap-2 items-center">
-            <select className="input w-auto" value={duration} onChange={(e) => setDuration(Number(e.target.value))}>
-              <option value={30}>30 min</option><option value={45}>45 min</option><option value={60}>60 min</option>
-            </select>
-            <button className="btn-secondary" disabled={!!busy}
-              onClick={() => run("gen", () => api(`/interviews/${id}/questions/generate`, { body: { duration_min: duration } }))}>
-              {busy === "gen" ? <Spinner label="Generating…" /> : questions.length ? "Regenerate AI questions" : "Generate questions"}
+      {/* ---------- step tabs ---------- */}
+      <div className="card p-1.5">
+        <div role="tablist" aria-label="Interview steps" className="grid grid-cols-2 gap-1 md:grid-cols-[repeat(4,1fr)_auto]">
+          {steps.map((s, i) => (
+            <button key={s.id} role="tab" id={`tab-${s.id}`} aria-selected={tab === s.id} aria-controls={`panel-${s.id}`}
+              onClick={() => go(s.id)}
+              className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${tab === s.id ? "bg-indigo-50 ring-1 ring-indigo-200" : "hover:bg-slate-50"}`}>
+              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-semibold ${
+                s.state === "done" ? "bg-emerald-600 text-white" : s.state === "current" ? "bg-accent text-white" : "bg-slate-100 text-slate-500"}`}
+                aria-label={s.state === "done" ? "Done" : s.state === "skipped" ? "Skipped" : `Step ${i + 1}`}>
+                {s.state === "done" ? "✓" : s.state === "skipped" ? "–" : i + 1}
+              </span>
+              <span className="min-w-0">
+                <span className={`block text-sm font-semibold ${tab === s.id ? "text-indigo-900" : "text-slate-800"}`}>{s.label}</span>
+                <span className="block truncate text-xs text-slate-500">{s.hint}</span>
+              </span>
             </button>
-          </div>
-        )
-      }>
-        {!analysis && editable && questions.length === 0 && (
-          <p className="text-sm text-slate-500">Tip: run the analysis first so questions probe gaps and red flags.</p>
-        )}
-        {(Object.keys(SECTIONS) as (keyof typeof SECTIONS)[]).map((sec) => {
-          const qs: Question[] = questions.filter((q: Question) => q.section === sec);
-          return (
-            <div key={sec} className="space-y-2">
-              <h3 className="font-medium text-slate-700 mt-2">{SECTIONS[sec]}</h3>
-              {qs.map((q, i) => (
-                <QuestionCard key={q.id} q={q} editable={editable} onChange={load} onError={setError}
-                  onMove={editable ? (dir) => {
-                    const ids = qs.map((x) => x.id);
-                    const j = i + dir;
-                    if (j < 0 || j >= ids.length) return;
-                    [ids[i], ids[j]] = [ids[j], ids[i]];
-                    run("reorder", () => api(`/interviews/${id}/questions/reorder`, { body: { ids } }));
-                  } : undefined} />
-              ))}
-              {editable && <AddQuestion interviewId={iv.id} section={sec} onDone={load} onError={setError} />}
-            </div>
-          );
-        })}
-      </Section>
-
-      {/* ---------- 3. Report ---------- */}
-      {["completed", "decided"].includes(iv.status) && (
-        <Section title="L1 report" actions={
-          <button className="btn-secondary" disabled={!!busy}
-            onClick={() => run("eval", () => api(`/interviews/${id}/evaluate`, { method: "POST" }))}>
-            {busy === "eval" ? <Spinner label="Scoring…" /> : evaluation ? "Re-run evaluation" : "Generate report"}
+          ))}
+          <button role="tab" id="tab-cv" aria-selected={tab === "cv"} aria-controls="panel-cv" onClick={() => go("cv")}
+            className={`col-span-2 rounded-xl px-4 py-2.5 text-sm font-medium md:col-span-1 ${tab === "cv" ? "bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200" : "text-slate-600 hover:bg-slate-50"}`}>
+            CV
           </button>
-        }>
-          {evaluation ? <Report ev={evaluation} threshold={Number(jd.pass_threshold)} cvMatch={analysis?.match_percent ?? null}
-            interviewWeight={data.scoring?.interview_weight ?? 0.8} /> : <p className="text-sm text-slate-500">No report yet.</p>}
-        </Section>
-      )}
+        </div>
+      </div>
 
-      {["completed", "decided"].includes(iv.status) && evaluation && (
-        <DecisionBox interviewId={iv.id} aiRec={evaluation.ai_recommendation} decisions={decisions} onDone={load} />
-      )}
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="space-y-4">
+        {/* ---------- 1. Brief ---------- */}
+        {tab === "brief" && (
+          <Section title="Pre-interview brief" actions={
+            editable && (
+              <button className={analysis ? "btn-secondary" : "btn-primary"} disabled={!!busy}
+                onClick={() => run("analyze", () => api(`/interviews/${id}/analyze`, { method: "POST" }))}>
+                {busy === "analyze" ? <Spinner label="Analysing CV vs JD…" /> : analysis ? "Re-run analysis" : "Run CV vs JD analysis"}
+              </button>
+            )
+          }>
+            {!analysis ? (
+              <p className="text-sm text-slate-500">Compare the CV with the job description to get a match score, highlights and red flags to probe.</p>
+            ) : (
+              <div className="grid gap-5 lg:grid-cols-3">
+                <div className="space-y-2">
+                  <div className="text-4xl font-bold text-accent">{analysis.match_percent}%</div>
+                  <div className="text-sm text-slate-500">CV match to the JD (for reference; selection uses the interview)</div>
+                  <p className="text-sm">{analysis.summary}</p>
+                </div>
+                <div className="overflow-x-auto lg:col-span-2">
+                  <table className="w-full">
+                    <thead><tr><th>Skill</th><th>Status</th><th>Years</th><th>Note</th></tr></thead>
+                    <tbody>
+                      {(analysis.skill_breakdown ?? []).map((s: any, i: number) => (
+                        <tr key={i}><td>{s.skill}</td><td><Badge value={s.status} /></td><td>{s.years ?? "—"}</td><td className="text-slate-600">{s.note}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div>
+                  <h3 className="mb-1 font-medium">Highlights</h3>
+                  <ul className="list-disc space-y-1 pl-5 text-sm">{(analysis.highlights ?? []).map((h: string, i: number) => <li key={i}>{h}</li>)}</ul>
+                </div>
+                <div className="lg:col-span-2">
+                  <h3 className="mb-1 font-medium text-rose-700">Red flags to probe</h3>
+                  <ul className="list-disc space-y-1 pl-5 text-sm">{(analysis.red_flags ?? []).map((h: string, i: number) => <li key={i}>{h}</li>)}</ul>
+                </div>
+              </div>
+            )}
+            {analysis && editable && <NextStep label="Next: generate the questions" onClick={() => go("questions")} />}
+          </Section>
+        )}
 
-      <details className="card">
-        <summary className="cursor-pointer font-semibold">CV text ({candidate.cv_filename})</summary>
-        <pre className="mt-3 whitespace-pre-wrap text-sm text-slate-700 font-sans">{candidate.cv_text}</pre>
-      </details>
+        {/* ---------- 2. Questions ---------- */}
+        {tab === "questions" && (
+          <Section title={`Questions (${questions.length})`} actions={
+            editable && (
+              <div className="flex items-center gap-2">
+                <select aria-label="Interview length" className="input w-auto" value={duration} onChange={(e) => setDuration(Number(e.target.value))}>
+                  <option value={30}>30 min</option><option value={45}>45 min</option><option value={60}>60 min</option>
+                </select>
+                <button className={questions.length ? "btn-secondary" : "btn-primary"} disabled={!!busy}
+                  onClick={() => run("gen", () => api(`/interviews/${id}/questions/generate`, { body: { duration_min: duration } }))}>
+                  {busy === "gen" ? <Spinner label="Generating…" /> : questions.length ? "Regenerate AI questions" : "Generate questions"}
+                </button>
+              </div>
+            )
+          }>
+            {!analysis && editable && questions.length === 0 && (
+              <p className="text-sm text-slate-500">Tip: run the analysis on the Brief tab first, so questions probe gaps and red flags.</p>
+            )}
+            {!editable && <p className="text-sm text-slate-500">The interview has started, so questions can no longer be changed. Answers and scores appear under each question.</p>}
+            {(Object.keys(SECTIONS) as (keyof typeof SECTIONS)[]).map((sec) => {
+              const qs: Question[] = questions.filter((q: Question) => q.section === sec);
+              return (
+                <div key={sec} className="space-y-2">
+                  <h3 className="mt-2 font-medium text-slate-700">{SECTIONS[sec]}</h3>
+                  {qs.map((q, i) => (
+                    <QuestionCard key={q.id} q={q} editable={editable} onChange={load} onError={setError}
+                      onMove={editable ? (dir) => {
+                        const ids = qs.map((x) => x.id);
+                        const j = i + dir;
+                        if (j < 0 || j >= ids.length) return;
+                        [ids[i], ids[j]] = [ids[j], ids[i]];
+                        run("reorder", () => api(`/interviews/${id}/questions/reorder`, { body: { ids } }));
+                      } : undefined} />
+                  ))}
+                  {editable && <AddQuestion interviewId={iv.id} section={sec} onDone={load} onError={setError} />}
+                </div>
+              );
+            })}
+            {questions.length > 0 && editable && <NextStep label="Next: run the interview" onClick={() => go("interview")} />}
+          </Section>
+        )}
+
+        {/* ---------- 3. Interview ---------- */}
+        {tab === "interview" && (
+          questions.length === 0 ? (
+            <Section title="Interview">
+              <p className="text-sm text-slate-500">Generate the questions first.</p>
+              <NextStep label="Go to Questions" onClick={() => go("questions")} />
+            </Section>
+          ) : (
+            <>
+              {isRunning && (
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
+                  {iv.mode === "ai_led" ? "The candidate is answering through their link" : "Assisted interview in progress"}:
+                  <b>{answered} of {questions.length}</b> answered.
+                  <button className="btn-secondary ml-auto py-1" onClick={load}>Refresh</button>
+                </div>
+              )}
+              {isDone && (
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+                  Interview completed{iv.mode === "ai_led" ? " through the candidate link" : ""}: {answered} of {questions.length} questions answered.
+                  <button className="btn-primary ml-auto py-1" onClick={() => go("report")}>Open the report</button>
+                </div>
+              )}
+              {(iv.status === "prepared" || (isRunning && iv.mode !== "ai_led")) && (
+                <Section title="Assisted interview">
+                  <p className="text-sm text-slate-600">
+                    You read each question to the candidate. The system records and transcribes each answer, scores it,
+                    and shows the expected answer and follow-ups on screen.
+                  </p>
+                  <Link to={`/interviews/${id}/run`} className="btn-primary w-fit">
+                    {isRunning ? "Resume interview" : "Start assisted interview"}
+                  </Link>
+                </Section>
+              )}
+              {(data.link || iv.status === "prepared") && (
+                <CandidateLinkPanel interviewId={iv.id} status={iv.status} link={data.link} questions={questions}
+                  defaultDuration={iv.duration_min ?? 45} onChange={load} onError={setError} />
+              )}
+            </>
+          )
+        )}
+
+        {/* ---------- 4. Report & decision ---------- */}
+        {tab === "report" && (
+          !isDone ? (
+            <Section title="Report & decision">
+              <p className="text-sm text-slate-500">The report is written automatically when the interview ends.</p>
+            </Section>
+          ) : (
+            <>
+              <Section title="L1 report" actions={
+                <button className="btn-secondary" disabled={!!busy}
+                  onClick={() => run("eval", () => api(`/interviews/${id}/evaluate`, { method: "POST" }))}>
+                  {busy === "eval" ? <Spinner label="Scoring…" /> : evaluation ? "Re-run evaluation" : "Generate report"}
+                </button>
+              }>
+                {evaluation ? <Report ev={evaluation} threshold={Number(jd.pass_threshold)} cvMatch={analysis?.match_percent ?? null}
+                  interviewWeight={data.scoring?.interview_weight ?? 0.8} /> : <p className="text-sm text-slate-500">No report yet.</p>}
+              </Section>
+              {data.integrity_flags?.length > 0 && <IntegrityFlags flags={data.integrity_flags} />}
+              {evaluation && <DecisionBox interviewId={iv.id} aiRec={evaluation.ai_recommendation} decisions={decisions} onDone={load} />}
+            </>
+          )
+        )}
+
+        {/* ---------- CV ---------- */}
+        {tab === "cv" && (
+          <Section title={`CV · ${candidate.cv_filename ?? "uploaded text"}`}>
+            <pre className="whitespace-pre-wrap font-sans text-sm text-slate-700">{candidate.cv_text}</pre>
+          </Section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NextStep({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <div className="flex justify-end border-t border-slate-100 pt-3">
+      <button className="btn-secondary" onClick={onClick}>{label} →</button>
     </div>
   );
 }
@@ -280,7 +385,7 @@ function Report({ ev, threshold, cvMatch, interviewWeight }: {
                 <PolarGrid />
                 <PolarAngleAxis dataKey="skill" tick={{ fontSize: 11 }} />
                 <PolarRadiusAxis domain={[0, 5]} tickCount={6} />
-                <Radar dataKey="score" stroke="#4f46e5" fill="#6366f1" fillOpacity={0.35} />
+                <Radar isAnimationActive={false} dataKey="score" stroke="#4f46e5" fill="#6366f1" fillOpacity={0.35} />
               </RadarChart>
             </ResponsiveContainer>
           </div>

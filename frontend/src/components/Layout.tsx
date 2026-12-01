@@ -21,6 +21,7 @@ export default function Layout() {
             </span>
           </NavLink>
           <nav className="flex gap-1 flex-wrap">
+            <NavLink to="/dashboard" className={link}>Dashboard</NavLink>
             <NavLink to="/" end className={link}>Candidates</NavLink>
             {isSuper && <NavLink to="/candidates/new" className={link}>Add candidate</NavLink>}
             {isSuper && <NavLink to="/jds" className={link}>Job descriptions</NavLink>}

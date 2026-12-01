@@ -49,6 +49,8 @@ Check that this is acceptable under the DPDP Act / GDPR before using real candid
 - **Report:** 1–5 score per skill area with comment and evidence, weighted overall score, updated match %, recommendation with confidence, strengths, gaps, L2 focus areas, skill radar chart
 - **Decision:** Selected / Rejected toggle; a reason is required when you override the AI; full history kept
 - Candidate list with all the proposal's filters (including AI vs. human disagreement), CSV export that opens in Excel
+- **Dashboard** (`/dashboard`): selection rate, average interview score, median time to decision (vs the 24-hour target), AI override rate, candidates awaiting a decision; pipeline funnel; completed interviews per week by mode; score distribution; average score per skill; AI recommendation vs final decision; integrity signals; tables by role and by interviewer. Filter by date range and role. Super Users see everything; Interviewers see only their own interviews
+- **Interview page as step tabs:** Brief → Questions → Interview → Report & decision (+ CV). Each tab shows done / next / skipped, the page opens on the next step, and the tab is kept in the URL (`?tab=`)
 - Audit log; bias controls (identifiers redacted, prompts instructed to judge job-relevant content only)
 
 ## Setup

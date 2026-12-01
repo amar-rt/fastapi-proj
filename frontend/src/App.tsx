@@ -5,6 +5,7 @@ import { Spinner } from "./components/ui";
 import AuditLog from "./pages/AuditLog";
 import CandidateChat from "./pages/CandidateChat";
 import CandidateNew from "./pages/CandidateNew";
+import Dashboard from "./pages/Dashboard";
 import Candidates from "./pages/Candidates";
 import InterviewDetail from "./pages/InterviewDetail";
 import InterviewRun from "./pages/InterviewRun";
@@ -38,6 +39,7 @@ export default function App() {
       <Route element={<Layout />}>
         <Route path="/" element={<Candidates />} />
         <Route path="/interviews/:id" element={<InterviewDetail />} />
+        <Route path="/dashboard" element={<Dashboard />} />
         {isSuper && <Route path="/candidates/new" element={<CandidateNew />} />}
         {isSuper && <Route path="/jds" element={<JobDescriptions />} />}
         {isSuper && <Route path="/users" element={<Users />} />}
