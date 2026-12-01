@@ -5,7 +5,7 @@ import { ErrorBox } from "../components/ui";
 
 export default function CandidateNew() {
   const nav = useNavigate();
-  const [jds, setJds] = useState<JD[]>([]);
+  const [jds, setJds] = useState<JD[] | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -36,7 +36,7 @@ export default function CandidateNew() {
     <form onSubmit={submit} className="card max-w-2xl space-y-4">
       <h1 className="text-2xl font-semibold">Add candidate</h1>
       <ErrorBox error={error} />
-      {jds.length === 0 && <p className="text-sm text-amber-700">Create a job description first.</p>}
+      {jds?.length === 0 && <p className="text-sm text-amber-700">Create a job description first.</p>}
       <div className="grid sm:grid-cols-2 gap-4">
         <div><label className="label">Full name</label><input name="name" className="input" required /></div>
         <div><label className="label">Email</label><input name="email" type="email" className="input" required /></div>
@@ -45,7 +45,7 @@ export default function CandidateNew() {
           <label className="label">Job description</label>
           <select name="jd_id" className="input" required>
             <option value="">Select…</option>
-            {jds.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
+            {jds?.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
           </select>
         </div>
         <div>

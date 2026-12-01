@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type User } from "../api";
-import { ErrorBox, Section } from "../components/ui";
+import { ErrorBox, Section, Spinner } from "../components/ui";
 
 export default function Users() {
-  const [users, setUsers] = useState<User[]>([]);
+  const [users, setUsers] = useState<User[] | null>(null);
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "interviewer" });
   const [error, setError] = useState<string | null>(null);
 
@@ -49,7 +49,8 @@ export default function Users() {
         <table className="w-full">
           <thead className="bg-slate-50"><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th /></tr></thead>
           <tbody>
-            {users.map((u) => (
+            {users === null && !error && <tr><td colSpan={5}><Spinner label="Loading users…" /></td></tr>}
+            {users?.map((u) => (
               <tr key={u.id}>
                 <td>{u.name}</td>
                 <td>{u.email}</td>

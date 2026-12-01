@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type JD } from "../api";
-import { ErrorBox, Section } from "../components/ui";
+import { ErrorBox, Section, Spinner } from "../components/ui";
 
 type Draft = Omit<JD, "id" | "must_have" | "nice_to_have"> & { id?: string; must_have: string; nice_to_have: string };
 
 export default function JobDescriptions() {
-  const [jds, setJds] = useState<JD[]>([]);
+  const [jds, setJds] = useState<JD[] | null>(null);
   const [areas, setAreas] = useState<Record<string, string>>({});
   const [defaults, setDefaults] = useState<Record<string, number>>({});
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -87,7 +87,8 @@ export default function JobDescriptions() {
         </form>
       )}
 
-      {jds.map((j) => (
+      {jds === null && !error && <div className="card"><Spinner label="Loading job descriptions…" /></div>}
+      {jds?.map((j) => (
         <Section key={j.id} title={j.title} actions={<button className="btn-secondary" onClick={() => setDraft(edit(j))}>Edit</button>}>
           <p className="text-sm text-slate-600 line-clamp-3 whitespace-pre-line">{j.description}</p>
           <div className="text-sm"><b>Must-have:</b> {j.must_have.join(", ") || "—"}</div>
@@ -95,7 +96,7 @@ export default function JobDescriptions() {
           <div className="text-sm"><b>Pass threshold:</b> {Number(j.pass_threshold).toFixed(1)}</div>
         </Section>
       ))}
-      {jds.length === 0 && !draft && <p className="text-slate-500">No job descriptions yet.</p>}
+      {jds?.length === 0 && !draft && <p className="text-slate-500">No job descriptions yet.</p>}
     </div>
   );
 }
